@@ -26,7 +26,7 @@ BOX_KEYS = ("pass_cmp", "pass_att", "pass_yd", "pass_td", "pass_int", "pass_2pt"
             "rush_att", "rush_yd", "rush_td", "rush_2pt",
             "rec_tgt", "rec", "rec_yd", "rec_td", "rec_2pt", "fum_lost",
             "fgm", "fga", "fgm_0_19", "fgm_20_29", "fgm_30_39", "fgm_40_49", "fgm_50p", "xpm", "xpa",
-            "pts_allow", "yds_allow", "sack", "int", "fum_rec", "def_td", "def_st_td", "st_td",
+            "pts_allow", "yds_allow", "sack", "int", "fum_rec", "ff", "def_td", "def_st_td", "st_td",
             "fum_rec_td", "safe", "blk_kick")
 
 

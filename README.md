@@ -8,6 +8,10 @@ Research tools for The Undrafted Benchwarmers (Sleeper league `13893292719729541
 
 From 2026 on, every drilldown (Points allowed, Matchups, SOS and My team) can show a **Box score** for each player (carries, yards, targets, catches, TDs, kicks, defensive stats). Tapping a player's points shows which league scoring categories they came from. Stat lines live in `dashboard/stats/{season}.js` and load only when a drilldown needs them.
 
+## Stats allowed
+
+The **Stats allowed** tab shows the raw stats each defense gave up, one position at a time (passing, rushing, receiving, kicking and DST stats). Every column sorts by itself, raw or schedule-adjusted, per game or total. Tap a number for the games and players behind it. A DEF row is what opposing defenses did against that team. It covers 2026 onward, the seasons with stat lines.
+
 ## Scripts
 
 | Script | What it does |
