@@ -168,6 +168,10 @@ table.box .chip { background: var(--surface); }
 .sosw[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .sosx { border-left: 3px solid var(--accent); padding: 4px 0 8px 10px; display: grid; gap: 8px; }
 .sosx .weeks { gap: 6px; }
+.pos-seg { justify-self: start; }
+.pos-seg button { font-family: var(--font-display); font-weight: 700; font-size: 17px; min-width: 48px; }
+.statgrid thead th { vertical-align: bottom; }
+.statgrid thead button { line-height: 1.1; }
 @media (max-width: 520px) {
   tbody th { padding: 0 4px; font-size: 14px; }
   .tm { gap: 3px; }
@@ -178,6 +182,7 @@ table.box .chip { background: var(--surface); }
   thead button { font-size: 14px; padding-inline: 1px; }
   thead .avg { font-size: 9.5px; }
 }
+@media (max-width: 520px) { .statgrid td.cell { min-width: 52px; } }
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 </style>
 
@@ -190,6 +195,7 @@ table.box .chip { background: var(--surface); }
 
   <nav class="tabs" id="tabs" aria-label="Views">
     <button type="button" data-view="board">Points allowed</button>
+    <button type="button" data-view="stats">Stats allowed</button>
     <button type="button" data-view="week">Matchups</button>
     <button type="button" data-view="sos">SOS</button>
     <button type="button" data-view="team">My team</button>
@@ -217,31 +223,31 @@ table.box .chip { background: var(--surface); }
         <button type="button" data-mode="total">Total</button>
       </div>
     </div>
-    <div class="field"><span>Points</span>
+    <div class="field"><span id="adj-label">Points</span>
       <div class="seg" id="adj">
         <button type="button" data-adj="0">Raw</button>
         <button type="button" data-adj="1">Schedule-adjusted</button>
       </div>
     </div>
-    <div class="field"><span>DEF/ST TDs</span>
+    <div class="field td-field"><span>DEF/ST TDs</span>
       <div class="seg" id="notd">
         <button type="button" data-notd="0">Include</button>
         <button type="button" data-notd="1">Exclude</button>
       </div>
     </div>
-    <div class="field"><span>RB/WR/TE TDs</span>
+    <div class="field td-field"><span>RB/WR/TE TDs</span>
       <div class="seg" id="notdskill">
         <button type="button" data-notd="0">Include</button>
         <button type="button" data-notd="1">Exclude</button>
       </div>
     </div>
-    <div class="field"><span>QB rushing TDs</span>
+    <div class="field td-field"><span>QB rushing TDs</span>
       <div class="seg" id="notdqbrush">
         <button type="button" data-notd="0">Include</button>
         <button type="button" data-notd="1">Exclude</button>
       </div>
     </div>
-    <div class="field"><span>QB passing TDs</span>
+    <div class="field td-field"><span>QB passing TDs</span>
       <div class="seg" id="notdqbpass">
         <button type="button" data-notd="0">Include</button>
         <button type="button" data-notd="1">Exclude</button>
@@ -269,6 +275,12 @@ table.box .chip { background: var(--surface); }
   <div id="view-board" class="view">
     <div class="board"><table id="board" aria-label="Points allowed by defense and position"></table></div>
     <section class="detail" id="detail" aria-live="polite"></section>
+  </div>
+
+  <div id="view-stats" class="view" hidden>
+    <div class="seg pos-seg" id="stpos" role="group" aria-label="Position"></div>
+    <div class="board"><table id="stats" class="statgrid" aria-label="Stats allowed by defense"></table></div>
+    <section class="detail" id="detail-stats" aria-live="polite"></section>
   </div>
 
   <div id="view-week" class="view" hidden>
@@ -357,8 +369,11 @@ table.box .chip { background: var(--surface); }
     season: seasons.includes(saved.season) ? saved.season : seasons[0],
     from: 1, to: 1, mode: saved.mode === "total" ? "total" : "avg",
     search: "", sort: saved.sort || "team", dir: saved.dir || 1, sel: null,
-    view: ["board", "week", "sos", "team"].includes(saved.view) ? saved.view : "board",
+    view: ["board", "stats", "week", "sos", "team"].includes(saved.view) ? saved.view : "board",
     wsel: null, tsel: null,
+    stPos: POS.includes(saved.stPos) ? saved.stPos : "QB",
+    stSort: saved.stSort || {},       // Stats allowed: {position: [stat key or "team", direction]}
+    stSel: null,
     adj: saved.adj === true,
     noTd: saved.noTd === true,
     noSkillTd: saved.noSkillTd === true,
@@ -422,6 +437,25 @@ table.box .chip { background: var(--surface); }
       return [r[0], r[1], pos, r2(r[3] - removed), players, r2(removed)];
     });
   }
+  // Sets g.exp on every game: {def, off, pts}. Works for points or any single stat.
+  function solveExpected(games) {
+    const L = games.reduce((s, g) => s + g.pts, 0) / games.length;
+    const shrink = (mean, n) => (n * mean + SHRINK_GAMES * L) / (n + SHRINK_GAMES);
+    const group = key => games.reduce((m, g) => ((m[g[key]] ||= []).push(g), m), {});
+    const byOff = group("off"), byDef = group("def");
+    let defAdj = {};
+    for (let i = 0; i < ITERATIONS; i++) {
+      // Offense strength: points scored, corrected for how generous each defense faced is.
+      const offSum = {};
+      for (const [o, gs] of Object.entries(byOff)) offSum[o] = gs.reduce((s, g) => s + g.pts - (defAdj[g.def] || 0), 0);
+      for (const g of games) {
+        const n = byOff[g.off].length - 1;
+        g.exp = n > 0 ? shrink((offSum[g.off] - (g.pts - (defAdj[g.def] || 0))) / n, n) : L;
+      }
+      defAdj = {};
+      for (const [d, gs] of Object.entries(byDef)) defAdj[d] = gs.reduce((s, g) => s + g.pts - g.exp, 0) / gs.length;
+    }
+  }
   function expectedPoints(season) {
     const key = season + "|" + tdKey();
     if (expectedCache[key]) return expectedCache[key];
@@ -430,22 +464,7 @@ table.box .chip { background: var(--surface); }
       const games = rowsOf(season).filter(r => r[2] === pos && r[4].length)
         .map(r => ({ wk: r[0], def: r[1], off: r[4][0][1], pts: r[3] }));
       if (!games.length) continue;
-      const L = games.reduce((s, g) => s + g.pts, 0) / games.length;
-      const shrink = (mean, n) => (n * mean + SHRINK_GAMES * L) / (n + SHRINK_GAMES);
-      const group = key => games.reduce((m, g) => ((m[g[key]] ||= []).push(g), m), {});
-      const byOff = group("off"), byDef = group("def");
-      let defAdj = {};
-      for (let i = 0; i < ITERATIONS; i++) {
-        // Offense strength: points scored, corrected for how generous each defense faced is.
-        const offSum = {};
-        for (const [o, gs] of Object.entries(byOff)) offSum[o] = gs.reduce((s, g) => s + g.pts - (defAdj[g.def] || 0), 0);
-        for (const g of games) {
-          const n = byOff[g.off].length - 1;
-          g.exp = n > 0 ? shrink((offSum[g.off] - (g.pts - (defAdj[g.def] || 0))) / n, n) : L;
-        }
-        defAdj = {};
-        for (const [d, gs] of Object.entries(byDef)) defAdj[d] = gs.reduce((s, g) => s + g.pts - g.exp, 0) / gs.length;
-      }
+      solveExpected(games);
       for (const g of games) out.set(`${g.wk}|${g.def}|${pos}`, g.exp);
     }
     return expectedCache[key] = out;
@@ -599,7 +618,7 @@ table.box .chip { background: var(--surface); }
     WR: [...RECV, ...RUSH.map(c => [...c, 1]), ...EXTRA],
     TE: [...RECV, ...RUSH.map(c => [...c, 1]), ...EXTRA],
     K: [["FG", ratio("fgm", "fga")], ["0–39", st => sv(st, "fgm_0_19", "fgm_20_29", "fgm_30_39")], ["40–49", "fgm_40_49"], ["50+", "fgm_50p"], ["XP", ratio("xpm", "xpa")]],
-    DEF: [["Pts allowed", "pts_allow"], ["Yds allowed", "yds_allow"], ["Sack", "sack"], ["INT", "int"], ["Fum rec", "fum_rec"],
+    DEF: [["Pts allowed", "pts_allow"], ["Yds allowed", "yds_allow"], ["Sack", "sack"], ["INT", "int"], ["Fum forced", "ff"], ["Fum rec", "fum_rec"],
       ["TD", st => sv(st, "def_td", "def_st_td", "st_td", "fum_rec_td")], ["Safety", "safe", 1], ["Blk kick", "blk_kick", 1]]
   };
   const cellOf = (col, st) => typeof col[1] === "function" ? col[1](st) : (st[col[1]] || 0);
@@ -727,6 +746,160 @@ table.box .chip { background: var(--surface); }
         ? `Schedule-adjusted: next to each opponent is how far the game beat or missed what that offense's ${p}s were expected to score, based on their other ${model.season} games and the defenses they faced. Player numbers compare with each player's own per-game average.`
         : `Green and red numbers compare each game with that offense's or player's own per-game average for ${model.season}, weeks ${model.from}–${model.to}.`}${STAT_SEASONS.includes(String(model.season)) ? " Tap a player's points to see which scoring categories they came from." : ""}</p>
       ${weeksHtml(model, t, p)}`;
+  }
+
+  // Stats allowed: raw football stats each defense gave up to a position, one sortable column each.
+  // d = decimals per game. low = a high number is bad for the fantasy player, so color and rank flip.
+  // of = percentage: stat / of, always from summed totals rather than averaged game percentages.
+  const stat = (key, label, d = 1, extra = {}) => ({ key, label, d, ...extra });
+  const RECV_STATS = [stat("rec_tgt", "Targets"), stat("rec", "Rec"), stat("rec_yd", "Rec yds"), stat("rec_td", "Rec TD", 2)];
+  const STATS = {
+    QB: [stat("pass_yd", "Pass yds"), stat("pass_td", "Pass TD", 2), stat("pass_att", "Pass att"),
+      stat("pass_cmp", "Cmp %", 1, { of: "pass_att" }), stat("pass_int", "INT", 2, { low: true }),
+      stat("rush_yd", "Rush yds"), stat("rush_att", "Rush att"), stat("rush_td", "Rush TD", 2)],
+    RB: [stat("rush_att", "Carries"), stat("rush_yd", "Rush yds"), stat("rush_td", "Rush TD", 2), ...RECV_STATS],
+    WR: RECV_STATS,
+    TE: RECV_STATS,
+    K: [stat("fga", "FG att", 2), stat("fgm", "FG made", 2), stat("xpa", "XP att", 2), stat("xpm", "XP made", 2)],
+    DEF: [stat("pts_allow", "Pts allowed", 1, { low: true }), stat("sack", "Sacks", 2), stat("int", "INT", 2),
+      stat("ff", "Fum forced", 2), stat("yds_allow", "Yds allowed", 1, { low: true })]
+  };
+  const dec = (n, d) => { const s = Math.abs(n).toFixed(d); return (n < 0 && +s ? "−" : "") + s; };
+  const decSigned = (n, d) => { const s = Math.abs(n).toFixed(d); return (n < 0 && +s ? "−" : "+") + s; };
+  const pct = (a, b) => b ? 100 * a / b : 0;
+  // Sort for the current position: [stat key or "team", direction]. Direction 1 = highest number first.
+  function statSort() {
+    const s = state.stSort[state.stPos];
+    return s && (s[0] === "team" || STATS[state.stPos].some(c => c.key === s[0])) ? s : ["team", 1];
+  }
+
+  // One entry per game for a position: each stat's total and its schedule-based expected value.
+  const statGamesCache = {};
+  function statGames(season, pos, stats) {
+    return statGamesCache[season + "|" + pos] ||= (() => {
+      const keys = [...new Set(STATS[pos].flatMap(c => c.of ? [c.key, c.of] : [c.key]))];
+      const games = DATA.seasons[season].filter(r => r[2] === pos && r[4].length).map(r => {
+        const players = r[4].map(p => ({ name: p[0], st: (stats[`${r[0]}|${p[3]}`] || [{}])[0] }));
+        const val = Object.fromEntries(keys.map(k => [k, players.reduce((t, p) => t + (p.st[k] || 0), 0)]));
+        return { wk: r[0], def: r[1], off: r[4][0][1], players, val, exp: {} };
+      });
+      for (const k of keys) {
+        const solve = games.map(g => ({ def: g.def, off: g.off, pts: g.val[k] }));
+        if (solve.length) solveExpected(solve);
+        solve.forEach((g, i) => { games[i].exp[k] = g.exp; });
+      }
+      return games;
+    })();
+  }
+
+  // Every team's value, league average, spread and rank for each stat at the current position.
+  // Returns "none", "loading" or "failed" when the season's stat lines aren't available.
+  function statModel() {
+    const { season, from, to, mode, adj, stPos: pos } = state;
+    const stats = statsFor(season);
+    if (typeof stats === "string") return stats;
+    const games = statGames(season, pos, stats).filter(g => g.wk >= from && g.wk <= to);
+    const played = {};
+    for (const r of DATA.seasons[season]) if (r[0] >= from && r[0] <= to) (played[r[1]] ||= new Set()).add(r[0]);
+    const list = Object.keys(played).map(team => ({ team, n: played[team].size, games: games.filter(g => g.def === team), stat: {} }));
+    const sum = (gs, f) => gs.reduce((t, g) => t + f(g), 0);
+    const teamGames = sum(list, t => t.n);
+    // Per game, raw or adjusted (league average + the defense's average of actual - expected).
+    const perGame = (t, k) => !adj ? sum(t.games, g => g.val[k]) / t.n
+      : sum(games, g => g.val[k]) / teamGames + (t.games.length ? sum(t.games, g => g.val[k] - g.exp[k]) / t.games.length : 0);
+    const info = {};
+    for (const c of STATS[pos]) {
+      for (const t of list) t.stat[c.key] = { value: c.of ? pct(perGame(t, c.key), perGame(t, c.of)) : perGame(t, c.key) * (mode === "avg" ? 1 : t.n) };
+      const vals = list.map(t => t.stat[c.key].value), avg = vals.reduce((a, b) => a + b, 0) / vals.length;
+      info[c.key] = { avg, sd: Math.sqrt(vals.reduce((a, v) => a + (v - avg) ** 2, 0) / vals.length) };
+      // Ties share a rank.
+      for (const t of list) {
+        const s = t.stat[c.key];
+        s.rank = 1 + vals.filter(v => (c.low ? s.value - v : v - s.value) > 1e-9).length;
+      }
+    }
+    return { list, info, games, season, from, to, n: list.length };
+  }
+  // Decimals for [the value, its gap to the average].
+  const statDigits = c => state.mode === "avg" || c.of ? [c.d, c.d] : [state.adj ? 1 : 0, 1];
+
+  function statLegend() {
+    const low = STATS[state.stPos].filter(c => c.low).map(c => c.label);
+    return `Big number = ${state.adj ? "schedule-adjusted " : ""}amount above or below the league average. Small number = ${state.adj ? "adjusted " : ""}amount ${state.mode === "avg" ? "per game" : "in total"}.`
+      + (state.stPos === "DEF" ? " Each row is what opposing defenses did against that team." : "")
+      + (low.length ? ` Colors flip for ${low.join(" and ")}, where a high number hurts the ${state.stPos}.` : "");
+  }
+
+  function renderStats() {
+    const pos = state.stPos, cols = STATS[pos], el = $("stats"), m = statModel();
+    $("stpos").innerHTML = POS.map(p => `<button type="button" data-stpos="${p}" aria-pressed="${p === pos}">${p}</button>`).join("");
+    $("detail-stats").hidden = typeof m === "string";
+    if (typeof m === "string") {
+      const latest = STAT_SEASONS[STAT_SEASONS.length - 1];
+      el.innerHTML = `<tbody><tr><td class="empty">${m === "loading" ? "Loading stats…"
+        : m === "failed" ? "Couldn't load stats. Reload the page to try again."
+        : `Stats allowed start with the ${STAT_SEASONS[0] || "current"} season.${latest ? ` <button type="button" class="go" data-latest>Show ${latest}</button>` : ""}`}</td></tr></tbody>`;
+      return;
+    }
+    const q = state.search.trim(), [key, dir] = statSort();
+    const list = m.list.filter(t => teamMatches(t.team, q)).sort((a, b) =>
+      (key === "team" ? 0 : dir * (b.stat[key].value - a.stat[key].value)) || (key === "team" ? dir : 1) * a.team.localeCompare(b.team));
+    const arrow = k => key === k ? `<span class="arrow">${dir === 1 ? "▼" : "▲"}</span>` : "";
+    const aria = k => key === k ? `aria-sort="${(k === "team") === (dir === 1) ? "ascending" : "descending"}"` : "";
+    let html = `<thead><tr><th scope="col" ${aria("team")}><button type="button" data-stsort="team">TEAM${arrow("team")}</button></th>`
+      + cols.map(c => `<th scope="col" ${aria(c.key)}><button type="button" data-stsort="${c.key}">${c.label}${arrow(c.key)}<span class="avg">avg ${dec(m.info[c.key].avg, statDigits(c)[1])}</span></button></th>`).join("") + `</tr></thead><tbody>`;
+    if (!list.length) html += `<tr><td colspan="${cols.length + 1}" class="empty">No team matches "${esc(q)}". Try an abbreviation, city or nickname, like DAL, Dallas or Cowboys.</td></tr>`;
+    for (const t of list) {
+      html += `<tr><th scope="row" title="${TEAMS[t.team] || ""}"><span class="tm">${t.team}${logo(t.team)}</span></th>` + cols.map(c => {
+        const s = t.stat[c.key], { avg, sd } = m.info[c.key], [dv, dd] = statDigits(c), diff = s.value - avg;
+        const z = sd > 1e-9 ? Math.max(-1, Math.min(1, diff / sd / 2)) * (c.low ? -1 : 1) : 0;   // full color at 2 standard deviations
+        const sel = state.stSel && state.stSel.pos === pos && state.stSel.team === t.team && state.stSel.stat === c.key;
+        return `<td class="cell" tabindex="0" role="button" aria-selected="${!!sel}" data-team="${t.team}" data-stat="${c.key}"
+          aria-label="${t.team} ${pos} ${c.label} ${dec(s.value, dv)}, ${decSigned(diff, dd)} vs league average, rank ${s.rank}"
+          style="background:color-mix(in srgb, var(${z >= 0 ? "--good" : "--bad"}) ${Math.round(Math.abs(z) * 55)}%, var(--surface))"><span class="v">${decSigned(diff, dd)}</span><span class="r">${dec(s.value, dv)}</span></td>`;
+      }).join("") + `</tr>`;
+    }
+    el.innerHTML = html + "</tbody>";
+    renderStatDetail(m);
+  }
+
+  // Week-by-week games and players behind one stat cell.
+  function renderStatDetail(m) {
+    const el = $("detail-stats"), pos = state.stPos, sel = state.stSel;
+    const t = sel && sel.pos === pos && m.list.find(x => x.team === sel.team);
+    if (!t) { el.innerHTML = `<p class="hint">Tap a number to see the games and players behind it.</p>`; return; }
+    const c = STATS[pos].find(x => x.key === sel.stat), s = t.stat[c.key], [dv, dd] = statDigits(c), diff = s.value - m.info[c.key].avg;
+    const [cls, label] = tier(s.rank, m.n);
+    const good = d => diffCls(c.low ? -d : d);
+    const total = (gs, k) => gs.reduce((x, g) => x + g.val[k], 0);
+    // Expected (adjusted) or that offense's own average (raw) for one game.
+    const baseOf = g => {
+      if (state.adj) return c.of ? pct(g.exp[c.key], g.exp[c.of]) : g.exp[c.key];
+      const own = m.games.filter(x => x.off === g.off);
+      return c.of ? pct(total(own, c.key), total(own, c.of)) : total(own, c.key) / own.length;
+    };
+    const show = st => c.of ? `${num(st[c.key] || 0)}/${num(st[c.of] || 0)}` : num(st[c.key] || 0).replace("-", "−");
+    const rows = [...t.games].sort((a, b) => b.wk - a.wk).map(g => {
+      const v = c.of ? pct(g.val[c.key], g.val[c.of]) : g.val[c.key], base = baseOf(g), d = v - base;
+      const who = g.players.filter(p => p.st[c.of || c.key]).sort((a, b) => (b.st[c.of || c.key] || 0) - (a.st[c.of || c.key] || 0));
+      return `<div class="wk"><div class="side"><span class="lbl">Week ${g.wk} ${logo(g.off)}</span>
+          <span class="opp" title="${TEAMS[g.off] || ""}">${g.off} <span class="d ${good(d)}">${decSigned(d, 1)}</span></span>
+          <span class="note">${dec(base, 1)} ${state.adj ? "expected" : "avg"}</span></div>
+        <span class="tot">${c.of ? dec(v, 1) + "%" : num(v).replace("-", "−")}</span>
+        <ul>${who.length ? who.map(p => `<li>${esc(p.name)} <b>${show(p.st)}</b></li>`).join("") : `<li class="zero">None</li>`}</ul></div>`;
+    }).join("");
+    el.innerHTML = `<div><div class="eyebrow">${m.season} · weeks ${m.from}–${m.to}</div>
+      <h2>${t.team} vs ${pos}: ${c.label} <span class="pill ${cls}">${label}</span></h2></div>
+      <div class="stats">
+        <div class="stat"><b>${dec(s.value, dv)}${c.of ? "%" : ""}</b><span>${state.adj ? "Adjusted " : ""}${c.of ? "rate" : state.mode === "avg" ? "per game" : "total"}</span></div>
+        <div class="stat"><b>#${s.rank}</b><span>of ${m.n}</span></div>
+        <div class="stat"><b>${decSigned(diff, dd)}</b><span>vs league avg</span></div>
+        <div class="stat"><b>${t.n}</b><span>Games</span></div>
+      </div>
+      <p class="hint">#1 = best matchup for the ${pos}. ${state.adj
+        ? `Next to each opponent is how far the game was above or below what that offense was expected to put up, based on its other ${m.season} games and the defenses it faced.`
+        : `Next to each opponent is how far the game was above or below that offense's own average, weeks ${m.from}–${m.to}.`}</p>
+      <div class="weeks">${rows}</div>`;
   }
 
   // Upcoming matchups always use the current season: the selected week range when it is the
@@ -877,18 +1050,21 @@ table.box .chip { background: var(--surface); }
     const model = compute();
     renderControls();
     document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === state.view));
-    for (const v of ["board", "week", "sos", "team"]) $("view-" + v).hidden = v !== state.view;
-    const m = state.view === "board" ? null : matchupModel();
-    $("legend-note").textContent = state.view === "sos"
+    for (const v of ["board", "stats", "week", "sos", "team"]) $("view-" + v).hidden = v !== state.view;
+    const m = ["board", "stats"].includes(state.view) ? null : matchupModel();
+    document.querySelectorAll(".td-field").forEach(f => { f.hidden = state.view === "stats"; });
+    $("adj-label").textContent = state.view === "stats" ? "Stats" : "Points";
+    $("legend-note").textContent = state.view === "stats" ? statLegend() : state.view === "sos"
       ? (m ? `Each cell adds up the opponents' points allowed vs league average across weeks ${state.sosFrom}–${state.sosTo} (${state.mode === "avg" ? "per game" : "total"}; based on ${rangeText(m)}). Higher = easier schedule. Small number = rank.` : "")
       : state.view === "board"
       ? `Big number = ${state.adj ? "schedule-adjusted " : ""}points above or below the league average for that position. Small number = ${state.adj ? "adjusted " : ""}points allowed ${state.mode === "avg" ? "per game" : "in total"}. ALL = QB + RB + WR + TE + K (DEF left out).`
       : m ? `Week ${m.week}: each cell is the opponent's points allowed vs league average, per game (${rangeText(m)}). Small number = opponent's rank. ALL = QB + RB + WR + TE + K (DEF left out).` : "";
     if (state.view === "board") { renderBoard(model); renderDetail(model); }
+    if (state.view === "stats") renderStats();
     if (state.view === "week") { renderWeek(); if (m) renderDetail(m, $("detail-week"), state.wsel, ["week", "matchups"]); }
     if (state.view === "team") { renderTeam(); if (m) renderDetail(m, $("detail-team"), state.tsel, ["team", "your team"]); }
     if (state.view === "sos") renderSOS();
-    store.set({ season: state.season, mode: state.mode, sort: state.sort, dir: state.dir, view: state.view, adj: state.adj, noTd: state.noTd, noSkillTd: state.noSkillTd, noQbRushTd: state.noQbRushTd, noQbPassTd: state.noQbPassTd, who: state.who, box: state.box });
+    store.set({ season: state.season, mode: state.mode, sort: state.sort, dir: state.dir, view: state.view, adj: state.adj, noTd: state.noTd, noSkillTd: state.noSkillTd, noQbRushTd: state.noQbRushTd, noQbPassTd: state.noQbPassTd, who: state.who, box: state.box, stPos: state.stPos, stSort: state.stSort });
   }
 
   // Matchups and My team open the drilldown in place, below their own table.
@@ -986,6 +1162,28 @@ table.box .chip { background: var(--surface); }
       if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-team][data-pos]")) { e.preventDefault(); e.target.click(); }
     });
   }
+  $("stpos").addEventListener("click", e => {
+    const b = e.target.closest("button"); if (!b) return;
+    state.stPos = b.dataset.stpos; render();
+  });
+  $("stats").addEventListener("click", e => {
+    const s = e.target.closest("[data-stsort]");
+    if (s) {
+      const k = s.dataset.stsort, [cur, dir] = statSort();
+      state.stSort[state.stPos] = [k, cur === k ? -dir : 1];
+      render(); return;
+    }
+    if (e.target.closest("[data-latest]")) { state.season = STAT_SEASONS[STAT_SEASONS.length - 1]; resetWeeks(); render(); return; }
+    const c = e.target.closest("[data-stat]");
+    if (c) {
+      state.stSel = { team: c.dataset.team, pos: state.stPos, stat: c.dataset.stat };
+      render();
+      $("detail-stats").scrollIntoView({ block: "start" });
+    }
+  });
+  $("stats").addEventListener("keydown", e => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-stat]")) { e.preventDefault(); e.target.click(); }
+  });
   $("board").addEventListener("click", e => {
     const s = e.target.closest("[data-sort]");
     if (s) {
