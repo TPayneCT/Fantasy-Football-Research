@@ -197,6 +197,7 @@ table.box .chip { background: var(--surface); }
     <button type="button" data-view="board">Points allowed</button>
     <button type="button" data-view="stats">Stats allowed</button>
     <button type="button" data-view="week">Matchups</button>
+    <button type="button" data-view="statweek">Stat matchups</button>
     <button type="button" data-view="sos">SOS</button>
     <button type="button" data-view="team">My team</button>
   </nav>
@@ -217,7 +218,7 @@ table.box .chip { background: var(--surface); }
 
   <section class="controls" aria-label="View">
     <h3 class="ph">View <small>How the results are shown</small></h3>
-    <div class="field"><span>Show</span>
+    <div class="field" id="mode-field"><span>Show</span>
       <div class="seg" id="mode">
         <button type="button" data-mode="avg">Per game</button>
         <button type="button" data-mode="total">Total</button>
@@ -278,7 +279,7 @@ table.box .chip { background: var(--surface); }
   </div>
 
   <div id="view-stats" class="view" hidden>
-    <div class="seg pos-seg" id="stpos" role="group" aria-label="Position"></div>
+    <div class="seg pos-seg" data-posbar role="group" aria-label="Position"></div>
     <div class="board"><table id="stats" class="statgrid" aria-label="Stats allowed by defense"></table></div>
     <section class="detail" id="detail-stats" aria-live="polite"></section>
   </div>
@@ -287,6 +288,13 @@ table.box .chip { background: var(--surface); }
     <div class="board"><table id="week" aria-label="Upcoming matchups by offense and position"></table></div>
     <p class="hint" id="byes"></p>
     <section class="detail" id="detail-week" aria-live="polite" hidden></section>
+  </div>
+
+  <div id="view-statweek" class="view" hidden>
+    <div class="seg pos-seg" data-posbar role="group" aria-label="Position"></div>
+    <div class="board"><table id="statweek" class="statgrid matchup" aria-label="Upcoming matchups by offense and stat"></table></div>
+    <p class="hint" id="statbyes"></p>
+    <section class="detail" id="detail-statweek" aria-live="polite"></section>
   </div>
 
   <div id="view-sos" class="view" hidden>
@@ -369,11 +377,12 @@ table.box .chip { background: var(--surface); }
     season: seasons.includes(saved.season) ? saved.season : seasons[0],
     from: 1, to: 1, mode: saved.mode === "total" ? "total" : "avg",
     search: "", sort: saved.sort || "team", dir: saved.dir || 1, sel: null,
-    view: ["board", "stats", "week", "sos", "team"].includes(saved.view) ? saved.view : "board",
+    view: ["board", "stats", "week", "statweek", "sos", "team"].includes(saved.view) ? saved.view : "board",
     wsel: null, tsel: null,
     stPos: POS.includes(saved.stPos) ? saved.stPos : "QB",
     stSort: saved.stSort || {},       // Stats allowed: {position: [stat key or "team", direction]}
     stSel: null,
+    smSort: saved.smSort || {}, smSel: null,   // same, for Stat matchups (smSel.team = the opponent)
     adj: saved.adj === true,
     noTd: saved.noTd === true,
     noSkillTd: saved.noSkillTd === true,
@@ -547,7 +556,7 @@ table.box .chip { background: var(--surface); }
     });
     document.querySelectorAll("#mode button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === state.mode));
     const up = DATA.upcoming;
-    $("mweek-field").hidden = !["week", "team"].includes(state.view) || !up;
+    $("mweek-field").hidden = !["week", "statweek", "team"].includes(state.view) || !up;
     for (const id of ["sosfrom-field", "sosto-field", "sospre-field"]) $(id).hidden = state.view !== "sos" || !up;
     if (up) {
       const opts = sel => Object.keys(up.weeks).map(w => `<option value="${w}" ${+w === sel ? "selected" : ""}>Week ${w}</option>`).join("");
@@ -768,8 +777,8 @@ table.box .chip { background: var(--surface); }
   const decSigned = (n, d) => { const s = Math.abs(n).toFixed(d); return (n < 0 && +s ? "−" : "+") + s; };
   const pct = (a, b) => b ? 100 * a / b : 0;
   // Sort for the current position: [stat key or "team", direction]. Direction 1 = highest number first.
-  function statSort() {
-    const s = state.stSort[state.stPos];
+  function statSort(sorts = state.stSort) {
+    const s = sorts[state.stPos];
     return s && (s[0] === "team" || STATS[state.stPos].some(c => c.key === s[0])) ? s : ["team", 1];
   }
 
@@ -794,8 +803,8 @@ table.box .chip { background: var(--surface); }
 
   // Every team's value, league average, spread and rank for each stat at the current position.
   // Returns "none", "loading" or "failed" when the season's stat lines aren't available.
-  function statModel() {
-    const { season, from, to, mode, adj, stPos: pos } = state;
+  function statModel({ season, from, to, mode } = state) {
+    const { adj, stPos: pos } = state;
     const stats = statsFor(season);
     if (typeof stats === "string") return stats;
     const games = statGames(season, pos, stats).filter(g => g.wk >= from && g.wk <= to);
@@ -818,57 +827,95 @@ table.box .chip { background: var(--surface); }
         s.rank = 1 + vals.filter(v => (c.low ? s.value - v : v - s.value) > 1e-9).length;
       }
     }
-    return { list, info, games, season, from, to, n: list.length };
+    return { list, info, games, season, from, to, mode, n: list.length };
   }
   // Decimals for [the value, its gap to the average].
-  const statDigits = c => state.mode === "avg" || c.of ? [c.d, c.d] : [state.adj ? 1 : 0, 1];
+  const statDigits = (c, mode) => mode === "avg" || c.of ? [c.d, c.d] : [state.adj ? 1 : 0, 1];
 
   function statLegend() {
     const low = STATS[state.stPos].filter(c => c.low).map(c => c.label);
+    const flip = low.length ? ` Colors flip for ${low.join(" and ")}, where a high number hurts the ${state.stPos}.` : "";
+    if (state.view === "statweek") {
+      const r = matchupRange();
+      return r ? `Week ${state.mweek}: each cell is what the opponent gives up to ${state.stPos === "DEF" ? "opposing defenses" : state.stPos + "s"}, ${state.adj ? "schedule-adjusted, " : ""}per game (${rangeText(r)}). Big number = above or below the league average. Below it = the amount and the opponent's rank (#1 = best matchup).${flip}` : "";
+    }
     return `Big number = ${state.adj ? "schedule-adjusted " : ""}amount above or below the league average. Small number = ${state.adj ? "adjusted " : ""}amount ${state.mode === "avg" ? "per game" : "in total"}.`
       + (state.stPos === "DEF" ? " Each row is what opposing defenses did against that team." : "")
-      + (low.length ? ` Colors flip for ${low.join(" and ")}, where a high number hurts the ${state.stPos}.` : "");
+      + flip;
+  }
+
+  // The table body to show while (or because) stat lines aren't available.
+  function statNotice(why) {
+    const latest = STAT_SEASONS[STAT_SEASONS.length - 1];
+    return `<tbody><tr><td class="empty">${why === "loading" ? "Loading stats…"
+      : why === "failed" ? "Couldn't load stats. Reload the page to try again."
+      : `Stats allowed start with the ${STAT_SEASONS[0] || "current"} season.${latest ? ` <button type="button" class="go" data-latest>Show ${latest}</button>` : ""}`}</td></tr></tbody>`;
+  }
+  function statHead(m, first, [key, dir]) {
+    const arrow = k => key === k ? `<span class="arrow">${dir === 1 ? "▼" : "▲"}</span>` : "";
+    const aria = k => key === k ? `aria-sort="${(k === "team") === (dir === 1) ? "ascending" : "descending"}"` : "";
+    return `<thead><tr><th scope="col" ${aria("team")}><button type="button" data-stsort="team">${first}${arrow("team")}</button></th>`
+      + STATS[state.stPos].map(c => `<th scope="col" ${aria(c.key)}><button type="button" data-stsort="${c.key}">${c.label}${arrow(c.key)}<span class="avg">avg ${dec(m.info[c.key].avg, statDigits(c, m.mode)[1])}</span></button></th>`).join("") + `</tr></thead><tbody>`;
+  }
+  // One defense's cell for one stat. offense = the team facing it (Stat matchups only, which also shows the rank).
+  function statCell(m, t, c, picked, offense) {
+    const s = t.stat[c.key], { avg, sd } = m.info[c.key], [dv, dd] = statDigits(c, m.mode), diff = s.value - avg, pos = state.stPos;
+    const z = sd > 1e-9 ? Math.max(-1, Math.min(1, diff / sd / 2)) * (c.low ? -1 : 1) : 0;   // full color at 2 standard deviations
+    const sel = picked && picked.pos === pos && picked.team === t.team && picked.stat === c.key;
+    return `<td class="cell" tabindex="0" role="button" aria-selected="${!!sel}" data-team="${t.team}" data-stat="${c.key}"
+          aria-label="${offense ? `${offense} ${pos} faces ${t.team}: ` : `${t.team} ${pos} `}${c.label} ${dec(s.value, dv)}, ${decSigned(diff, dd)} vs league average, rank ${s.rank}"
+          style="background:color-mix(in srgb, var(${z >= 0 ? "--good" : "--bad"}) ${Math.round(Math.abs(z) * 55)}%, var(--surface))"><span class="v">${decSigned(diff, dd)}</span><span class="r">${dec(s.value, dv)}</span>${offense ? `<span class="r">#${s.rank}</span>` : ""}</td>`;
   }
 
   function renderStats() {
-    const pos = state.stPos, cols = STATS[pos], el = $("stats"), m = statModel();
-    $("stpos").innerHTML = POS.map(p => `<button type="button" data-stpos="${p}" aria-pressed="${p === pos}">${p}</button>`).join("");
+    const cols = STATS[state.stPos], el = $("stats"), m = statModel();
     $("detail-stats").hidden = typeof m === "string";
-    if (typeof m === "string") {
-      const latest = STAT_SEASONS[STAT_SEASONS.length - 1];
-      el.innerHTML = `<tbody><tr><td class="empty">${m === "loading" ? "Loading stats…"
-        : m === "failed" ? "Couldn't load stats. Reload the page to try again."
-        : `Stats allowed start with the ${STAT_SEASONS[0] || "current"} season.${latest ? ` <button type="button" class="go" data-latest>Show ${latest}</button>` : ""}`}</td></tr></tbody>`;
-      return;
-    }
+    if (typeof m === "string") { el.innerHTML = statNotice(m); return; }
     const q = state.search.trim(), [key, dir] = statSort();
     const list = m.list.filter(t => teamMatches(t.team, q)).sort((a, b) =>
       (key === "team" ? 0 : dir * (b.stat[key].value - a.stat[key].value)) || (key === "team" ? dir : 1) * a.team.localeCompare(b.team));
-    const arrow = k => key === k ? `<span class="arrow">${dir === 1 ? "▼" : "▲"}</span>` : "";
-    const aria = k => key === k ? `aria-sort="${(k === "team") === (dir === 1) ? "ascending" : "descending"}"` : "";
-    let html = `<thead><tr><th scope="col" ${aria("team")}><button type="button" data-stsort="team">TEAM${arrow("team")}</button></th>`
-      + cols.map(c => `<th scope="col" ${aria(c.key)}><button type="button" data-stsort="${c.key}">${c.label}${arrow(c.key)}<span class="avg">avg ${dec(m.info[c.key].avg, statDigits(c)[1])}</span></button></th>`).join("") + `</tr></thead><tbody>`;
+    let html = statHead(m, "TEAM", [key, dir]);
     if (!list.length) html += `<tr><td colspan="${cols.length + 1}" class="empty">No team matches "${esc(q)}". Try an abbreviation, city or nickname, like DAL, Dallas or Cowboys.</td></tr>`;
     for (const t of list) {
-      html += `<tr><th scope="row" title="${TEAMS[t.team] || ""}"><span class="tm">${t.team}${logo(t.team)}</span></th>` + cols.map(c => {
-        const s = t.stat[c.key], { avg, sd } = m.info[c.key], [dv, dd] = statDigits(c), diff = s.value - avg;
-        const z = sd > 1e-9 ? Math.max(-1, Math.min(1, diff / sd / 2)) * (c.low ? -1 : 1) : 0;   // full color at 2 standard deviations
-        const sel = state.stSel && state.stSel.pos === pos && state.stSel.team === t.team && state.stSel.stat === c.key;
-        return `<td class="cell" tabindex="0" role="button" aria-selected="${!!sel}" data-team="${t.team}" data-stat="${c.key}"
-          aria-label="${t.team} ${pos} ${c.label} ${dec(s.value, dv)}, ${decSigned(diff, dd)} vs league average, rank ${s.rank}"
-          style="background:color-mix(in srgb, var(${z >= 0 ? "--good" : "--bad"}) ${Math.round(Math.abs(z) * 55)}%, var(--surface))"><span class="v">${decSigned(diff, dd)}</span><span class="r">${dec(s.value, dv)}</span></td>`;
-      }).join("") + `</tr>`;
+      html += `<tr><th scope="row" title="${TEAMS[t.team] || ""}"><span class="tm">${t.team}${logo(t.team)}</span></th>` + cols.map(c => statCell(m, t, c, state.stSel)).join("") + `</tr>`;
     }
     el.innerHTML = html + "</tbody>";
     renderStatDetail(m);
   }
 
+  // Stat matchups: each offense's opponent in the chosen week and what that opponent gives up in
+  // every stat. Same games as Matchups: this season, always per game.
+  function renderStatWeek() {
+    const r = matchupRange(), el = $("statweek"), detail = $("detail-statweek");
+    const m = r && statModel({ ...r, mode: "avg" });
+    detail.hidden = !m || typeof m === "string";
+    $("statbyes").textContent = "";
+    if (!m) { el.innerHTML = `<tbody><tr><td class="empty">No upcoming games on the schedule.</td></tr></tbody>`; return; }
+    if (typeof m === "string") { el.innerHTML = statNotice(m); return; }
+    const opp = oppFor(state.mweek), byTeam = Object.fromEntries(m.list.map(t => [t.team, t]));
+    const q = state.search.trim(), sort = statSort(state.smSort), [key, dir] = sort, cols = STATS[state.stPos];
+    const val = team => { const d = byTeam[opp[team].team]; return d ? d.stat[key].value : -Infinity; };
+    const order = Object.keys(opp).filter(t => teamMatches(t, q) || teamMatches(opp[t].team, q))
+      .sort((a, b) => key === "team" ? dir * a.localeCompare(b) : dir * (val(b) - val(a)) || a.localeCompare(b));
+    let html = statHead(m, "OFFENSE", sort);
+    if (!order.length) html += `<tr><td colspan="${cols.length + 1}" class="empty">No team matches "${esc(q)}". Try an abbreviation, city or nickname.</td></tr>`;
+    for (const team of order) {
+      const o = opp[team], d = byTeam[o.team];
+      html += `<tr><th scope="row" title="${TEAMS[team] || ""}"><span class="tm">${team}${logo(team)}</span><span class="opp-of">${o.at} ${o.team}</span></th>`
+        + cols.map(c => d ? statCell(m, d, c, state.smSel, team) : `<td class="cell">—</td>`).join("") + `</tr>`;
+    }
+    el.innerHTML = html + "</tbody>";
+    const byes = m.list.map(t => t.team).filter(t => !opp[t]).sort();
+    $("statbyes").textContent = byes.length ? `On bye in week ${state.mweek}: ${byes.join(", ")}.` : "";
+    renderStatDetail(m, detail, state.smSel, ["statweek", "stat matchups"]);
+  }
+
   // Week-by-week games and players behind one stat cell.
-  function renderStatDetail(m) {
-    const el = $("detail-stats"), pos = state.stPos, sel = state.stSel;
+  function renderStatDetail(m, el = $("detail-stats"), sel = state.stSel, back = null) {
+    const pos = state.stPos;
     const t = sel && sel.pos === pos && m.list.find(x => x.team === sel.team);
     if (!t) { el.innerHTML = `<p class="hint">Tap a number to see the games and players behind it.</p>`; return; }
-    const c = STATS[pos].find(x => x.key === sel.stat), s = t.stat[c.key], [dv, dd] = statDigits(c), diff = s.value - m.info[c.key].avg;
+    const c = STATS[pos].find(x => x.key === sel.stat), s = t.stat[c.key], [dv, dd] = statDigits(c, m.mode), diff = s.value - m.info[c.key].avg;
     const [cls, label] = tier(s.rank, m.n);
     const good = d => diffCls(c.low ? -d : d);
     const total = (gs, k) => gs.reduce((x, g) => x + g.val[k], 0);
@@ -888,10 +935,11 @@ table.box .chip { background: var(--surface); }
         <span class="tot">${c.of ? dec(v, 1) + "%" : num(v).replace("-", "−")}</span>
         <ul>${who.length ? who.map(p => `<li>${esc(p.name)} <b>${show(p.st)}</b></li>`).join("") : `<li class="zero">None</li>`}</ul></div>`;
     }).join("");
-    el.innerHTML = `<div><div class="eyebrow">${m.season} · weeks ${m.from}–${m.to}</div>
+    el.innerHTML = `${back ? `<button type="button" class="back" data-back="${back[0]}">↑ Back to ${back[1]}</button>` : ""}
+      <div><div class="eyebrow">${m.season} · weeks ${m.from}–${m.to}</div>
       <h2>${t.team} vs ${pos}: ${c.label} <span class="pill ${cls}">${label}</span></h2></div>
       <div class="stats">
-        <div class="stat"><b>${dec(s.value, dv)}${c.of ? "%" : ""}</b><span>${state.adj ? "Adjusted " : ""}${c.of ? "rate" : state.mode === "avg" ? "per game" : "total"}</span></div>
+        <div class="stat"><b>${dec(s.value, dv)}${c.of ? "%" : ""}</b><span>${state.adj ? "Adjusted " : ""}${c.of ? "rate" : m.mode === "avg" ? "per game" : "total"}</span></div>
         <div class="stat"><b>#${s.rank}</b><span>of ${m.n}</span></div>
         <div class="stat"><b>${decSigned(diff, dd)}</b><span>vs league avg</span></div>
         <div class="stat"><b>${t.n}</b><span>Games</span></div>
@@ -913,12 +961,17 @@ table.box .chip { background: var(--surface); }
     return opp;
   }
 
-  function matchupModel() {
+  function matchupRange() {
     const up = DATA.upcoming;
     if (!up || !DATA.seasons[up.season]) return null;
-    const w = weeksOf(up.season);
-    const same = state.season === up.season;
-    const model = compute(up.season, same ? state.from : w[0], same ? state.to : w[w.length - 1], "avg", state.adj);
+    const w = weeksOf(up.season), same = state.season === up.season;
+    return { season: up.season, from: same ? state.from : w[0], to: same ? state.to : w[w.length - 1] };
+  }
+
+  function matchupModel() {
+    const r = matchupRange();
+    if (!r) return null;
+    const model = compute(r.season, r.from, r.to, "avg", state.adj);
     model.opp = oppFor(state.mweek);
     model.week = state.mweek;
     return model;
@@ -1050,21 +1103,27 @@ table.box .chip { background: var(--surface); }
     const model = compute();
     renderControls();
     document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === state.view));
-    for (const v of ["board", "stats", "week", "sos", "team"]) $("view-" + v).hidden = v !== state.view;
-    const m = ["board", "stats"].includes(state.view) ? null : matchupModel();
-    document.querySelectorAll(".td-field").forEach(f => { f.hidden = state.view === "stats"; });
-    $("adj-label").textContent = state.view === "stats" ? "Stats" : "Points";
-    $("legend-note").textContent = state.view === "stats" ? statLegend() : state.view === "sos"
+    for (const v of ["board", "stats", "week", "statweek", "sos", "team"]) $("view-" + v).hidden = v !== state.view;
+    const m = ["board", "stats", "statweek"].includes(state.view) ? null : matchupModel();
+    const statView = state.view === "stats" || state.view === "statweek";
+    $("mode-field").hidden = state.view === "statweek";
+    if (statView) document.querySelectorAll("[data-posbar]").forEach(el => {
+      el.innerHTML = POS.map(p => `<button type="button" data-stpos="${p}" aria-pressed="${p === state.stPos}">${p}</button>`).join("");
+    });
+    document.querySelectorAll(".td-field").forEach(f => { f.hidden = statView; });
+    $("adj-label").textContent = statView ? "Stats" : "Points";
+    $("legend-note").textContent = statView ? statLegend() : state.view === "sos"
       ? (m ? `Each cell adds up the opponents' points allowed vs league average across weeks ${state.sosFrom}–${state.sosTo} (${state.mode === "avg" ? "per game" : "total"}; based on ${rangeText(m)}). Higher = easier schedule. Small number = rank.` : "")
       : state.view === "board"
       ? `Big number = ${state.adj ? "schedule-adjusted " : ""}points above or below the league average for that position. Small number = ${state.adj ? "adjusted " : ""}points allowed ${state.mode === "avg" ? "per game" : "in total"}. ALL = QB + RB + WR + TE + K (DEF left out).`
       : m ? `Week ${m.week}: each cell is the opponent's points allowed vs league average, per game (${rangeText(m)}). Small number = opponent's rank. ALL = QB + RB + WR + TE + K (DEF left out).` : "";
     if (state.view === "board") { renderBoard(model); renderDetail(model); }
     if (state.view === "stats") renderStats();
+    if (state.view === "statweek") renderStatWeek();
     if (state.view === "week") { renderWeek(); if (m) renderDetail(m, $("detail-week"), state.wsel, ["week", "matchups"]); }
     if (state.view === "team") { renderTeam(); if (m) renderDetail(m, $("detail-team"), state.tsel, ["team", "your team"]); }
     if (state.view === "sos") renderSOS();
-    store.set({ season: state.season, mode: state.mode, sort: state.sort, dir: state.dir, view: state.view, adj: state.adj, noTd: state.noTd, noSkillTd: state.noSkillTd, noQbRushTd: state.noQbRushTd, noQbPassTd: state.noQbPassTd, who: state.who, box: state.box, stPos: state.stPos, stSort: state.stSort });
+    store.set({ season: state.season, mode: state.mode, sort: state.sort, dir: state.dir, view: state.view, adj: state.adj, noTd: state.noTd, noSkillTd: state.noSkillTd, noQbRushTd: state.noQbRushTd, noQbPassTd: state.noQbPassTd, who: state.who, box: state.box, stPos: state.stPos, stSort: state.stSort, smSort: state.smSort });
   }
 
   // Matchups and My team open the drilldown in place, below their own table.
@@ -1162,28 +1221,30 @@ table.box .chip { background: var(--surface); }
       if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-team][data-pos]")) { e.preventDefault(); e.target.click(); }
     });
   }
-  $("stpos").addEventListener("click", e => {
+  document.querySelectorAll("[data-posbar]").forEach(el => el.addEventListener("click", e => {
     const b = e.target.closest("button"); if (!b) return;
     state.stPos = b.dataset.stpos; render();
-  });
-  $("stats").addEventListener("click", e => {
-    const s = e.target.closest("[data-stsort]");
-    if (s) {
-      const k = s.dataset.stsort, [cur, dir] = statSort();
-      state.stSort[state.stPos] = [k, cur === k ? -dir : 1];
-      render(); return;
-    }
-    if (e.target.closest("[data-latest]")) { state.season = STAT_SEASONS[STAT_SEASONS.length - 1]; resetWeeks(); render(); return; }
-    const c = e.target.closest("[data-stat]");
-    if (c) {
-      state.stSel = { team: c.dataset.team, pos: state.stPos, stat: c.dataset.stat };
-      render();
-      $("detail-stats").scrollIntoView({ block: "start" });
-    }
-  });
-  $("stats").addEventListener("keydown", e => {
-    if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-stat]")) { e.preventDefault(); e.target.click(); }
-  });
+  }));
+  for (const [id, sorts, selKey] of [["stats", "stSort", "stSel"], ["statweek", "smSort", "smSel"]]) {
+    $(id).addEventListener("click", e => {
+      const s = e.target.closest("[data-stsort]");
+      if (s) {
+        const k = s.dataset.stsort, [cur, dir] = statSort(state[sorts]);
+        state[sorts][state.stPos] = [k, cur === k ? -dir : 1];
+        render(); return;
+      }
+      if (e.target.closest("[data-latest]")) { state.season = STAT_SEASONS[STAT_SEASONS.length - 1]; resetWeeks(); render(); return; }
+      const c = e.target.closest("[data-stat]");
+      if (c) {
+        state[selKey] = { team: c.dataset.team, pos: state.stPos, stat: c.dataset.stat };
+        render();
+        $("detail-" + id).scrollIntoView({ block: "start" });
+      }
+    });
+    $(id).addEventListener("keydown", e => {
+      if ((e.key === "Enter" || e.key === " ") && e.target.matches("[data-stat]")) { e.preventDefault(); e.target.click(); }
+    });
+  }
   $("board").addEventListener("click", e => {
     const s = e.target.closest("[data-sort]");
     if (s) {
