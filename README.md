@@ -12,6 +12,8 @@ From 2026 on, every drilldown (Points allowed, Matchups, SOS and My team) can sh
 
 The **Stats allowed** tab shows the raw stats each defense gave up, one position at a time (passing, rushing, receiving, kicking and DST stats). Every column sorts by itself, raw or schedule-adjusted, per game or total. Tap a number for the games and players behind it. A DEF row is what opposing defenses did against that team. It covers 2026 onward, the seasons with stat lines.
 
+The **Stat matchups** tab uses the same grids for an upcoming week: each row is an offense and shows what its opponent gives up in every stat, per game, with the opponent's rank.
+
 ## Scripts
 
 | Script | What it does |
